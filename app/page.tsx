@@ -106,6 +106,9 @@ export default function Page() {
   const [busy, setBusy] = useState(false);
   const [finding, setFinding] = useState(false);
   const nextToastId = useRef(0);
+  const vehicleInput = useRef<HTMLInputElement>(null);
+  // Set when Book is pressed with no vehicle picked; cleared by picking one.
+  const [needVehicle, setNeedVehicle] = useState(false);
 
   // Any change to what is being listed invalidates the page number: landing on
   // page 3 of a day that has one page reads as a bug.
@@ -212,6 +215,7 @@ export default function Page() {
 
   function pickVehicle(vehicle: Vehicle) {
     setVehicleId(vehicle.id);
+    setNeedVehicle(false);
     setVehicleText(`${vehicle.make} ${vehicle.model} · ${vehicle.customerName}`);
     setSearching(false);
   }
@@ -289,6 +293,14 @@ export default function Page() {
   }
 
   async function book(desiredStart: string) {
+    // Book stays clickable without a vehicle: a disabled button looks exactly
+    // like a full slot. Pressing it sends the advisor to the field instead.
+    if (!vehicleId) {
+      setNeedVehicle(true);
+      vehicleInput.current?.focus();
+      return;
+    }
+
     setBusy(true);
     try {
       const reply = await call<Appointment>('/appointments', dealership, {
@@ -376,6 +388,7 @@ export default function Page() {
                   setVehicleId('');
                   setVehicleText('');
                   setSearching(false);
+                  setNeedVehicle(false);
                 })
               }
             >
@@ -416,17 +429,21 @@ export default function Page() {
             />
           </div>
           <div className="relative flex flex-col gap-1">
-            <label htmlFor="vehicle" className="text-xs text-stone-500">
-              Vehicle
+            <label
+              htmlFor="vehicle"
+              className={`text-xs ${needVehicle ? 'text-red-700' : 'text-stone-500'}`}
+            >
+              {needVehicle ? 'Vehicle — pick one to book' : 'Vehicle'}
             </label>
             <input
               id="vehicle"
+              ref={vehicleInput}
               role="combobox"
               aria-expanded={searching}
               aria-controls="vehicle-options"
               aria-autocomplete="list"
               autoComplete="off"
-              className={`${INPUT} w-72`}
+              className={`${INPUT} w-72 ${needVehicle ? 'border-red-500 ring-2 ring-red-100' : ''}`}
               placeholder="Type a make, model or owner"
               value={vehicleText}
               onChange={(event) => {
@@ -542,8 +559,7 @@ export default function Page() {
                       <td className={`${TD} text-right`}>
                         <button
                           className={GHOST}
-                          disabled={busy || full || !vehicleId}
-                          title={!vehicleId && !full ? 'Pick a vehicle first' : undefined}
+                          disabled={busy || full}
                           onClick={() => void book(slot.startsAt)}
                         >
                           {full ? 'Full' : 'Book'}
@@ -669,9 +685,10 @@ export default function Page() {
                   <button
                     key={slot.startsAt}
                     className={GHOST}
-                    disabled={busy || !vehicleId}
+                    disabled={busy}
                     onClick={() => {
-                      dismiss(toast.id);
+                      // Keep the alternatives on screen if there is no vehicle yet.
+                      if (vehicleId) dismiss(toast.id);
                       void book(slot.startsAt);
                     }}
                   >
