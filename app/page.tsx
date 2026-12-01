@@ -86,8 +86,14 @@ export default function Page() {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [dealership, setDealership] = useState('');
   const [service, setService] = useState('');
-  const [vin, setVin] = useState('');
-  const [search, setSearch] = useState('');
+  const [vehicleId, setVehicleId] = useState('');
+  // One field does both jobs: what is typed is the search, and picking a match
+  // sets the vehicle. `searching` is true only while the person is typing, so a
+  // picked vehicle's label does not trigger a lookup of itself.
+  const [vehicleText, setVehicleText] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [active, setActive] = useState(0);
   const [date, setDate] = useState('');
   const [zone, setZone] = useState('');
   const [slots, setSlots] = useState<Slot[]>([]);
@@ -127,8 +133,6 @@ export default function Page() {
 
     setDate(params.get('date') || new Date(Date.now() + 86_400_000).toISOString().slice(0, 10));
     setService(params.get('service') ?? '');
-    setVin(params.get('vin') ?? '');
-    setSearch(params.get('q') ?? '');
     setSlotPage(Number(params.get('page')) || 1);
     setDiaryPage(Number(params.get('diaryPage')) || 1);
 
@@ -145,51 +149,72 @@ export default function Page() {
 
   // Every filter lives in the URL, so a slot can be sent to a colleague as a
   // link instead of described over the phone. replaceState rather than push:
-  // typing in the search box should not fill the back button.
+  // changing a filter should not fill the back button.
   useEffect(() => {
     if (!dealership) return;
 
-    const params = new URLSearchParams({ dealership, date, service, vin });
-    if (search.trim()) params.set('q', search.trim());
+    const params = new URLSearchParams({ dealership, date, service });
     if (slotPage > 1) params.set('page', String(slotPage));
     if (diaryPage > 1) params.set('diaryPage', String(diaryPage));
 
     window.history.replaceState(null, '', `?${params}`);
-  }, [dealership, date, service, vin, search, slotPage, diaryPage]);
+  }, [dealership, date, service, slotPage, diaryPage]);
 
+  // The dealership's zone and service types. Vehicles are not wanted here: a
+  // real dealership has thousands, and they are looked up only once typed for.
   useEffect(() => {
     if (!dealership) return;
 
-    const term = search.trim();
-    // Debounced only when there is a term: switching dealership should not wait.
-    const timer = setTimeout(
-      () => {
-        void (async () => {
-          const query = term ? `?${new URLSearchParams({ search: term })}` : '';
-          const reply = await call<Reference>(`/reference${query}`, dealership);
-          if (reply.status !== 200) return;
+    void (async () => {
+      const reply = await call<Reference>('/reference', dealership);
+      if (reply.status !== 200) return;
 
-          setZone(reply.body.dealership?.timezone ?? '');
-          setServiceTypes(reply.body.serviceTypes);
-          setVehicles(reply.body.vehicles);
+      setZone(reply.body.dealership?.timezone ?? '');
+      setServiceTypes(reply.body.serviceTypes);
+      setService((current) =>
+        reply.body.serviceTypes.some((type) => type.code === current)
+          ? current
+          : (reply.body.serviceTypes[0]?.code ?? ''),
+      );
+    })();
+  }, [dealership]);
 
-          setService((current) =>
-            reply.body.serviceTypes.some((type) => type.code === current)
-              ? current
-              : (reply.body.serviceTypes[0]?.code ?? ''),
-          );
-          setVin((current) =>
-            reply.body.vehicles.some((vehicle) => vehicle.vin === current)
-              ? current
-              : (reply.body.vehicles[0]?.vin ?? ''),
-          );
-        })();
-      },
-      term ? 250 : 0,
-    );
+  // Vehicles matching what is typed, debounced, and nothing until something is.
+  useEffect(() => {
+    const term = vehicleText.trim();
+    if (!dealership || !searching || !term) {
+      setVehicles([]);
+      setLookingUp(false);
+      return;
+    }
 
-    return () => clearTimeout(timer);
-  }, [dealership, search]);
+    let stale = false;
+    setLookingUp(true);
+    const timer = setTimeout(() => {
+      void (async () => {
+        const reply = await call<Reference>(
+          `/reference?${new URLSearchParams({ search: term, limit: '10' })}`,
+          dealership,
+        );
+        if (stale) return;
+        setLookingUp(false);
+        if (reply.status !== 200) return;
+        setVehicles(reply.body.vehicles);
+        setActive(0);
+      })();
+    }, 250);
+
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [dealership, vehicleText, searching]);
+
+  function pickVehicle(vehicle: Vehicle) {
+    setVehicleId(vehicle.id);
+    setVehicleText(`${vehicle.make} ${vehicle.model} · ${vehicle.customerName}`);
+    setSearching(false);
+  }
 
   useEffect(() => {
     if (date && service && dealership) void refresh();
@@ -271,7 +296,7 @@ export default function Page() {
         headers: { 'idempotency-key': crypto.randomUUID() },
         body: JSON.stringify({
           dealershipId: dealership,
-          vin,
+          vehicleId,
           serviceTypeCode: service,
           desiredStart,
         }),
@@ -344,7 +369,15 @@ export default function Page() {
               id="dealership"
               className={INPUT}
               value={dealership}
-              onChange={(event) => onFilterChange(() => setDealership(event.target.value))}
+              onChange={(event) =>
+                onFilterChange(() => {
+                  // A vehicle is held through a customer of one dealership.
+                  setDealership(event.target.value);
+                  setVehicleId('');
+                  setVehicleText('');
+                  setSearching(false);
+                })
+              }
             >
               {dealerships.map((option) => (
                 <option key={option.id} value={option.id}>
@@ -382,35 +415,83 @@ export default function Page() {
               onChange={(event) => onFilterChange(() => setDate(event.target.value))}
             />
           </div>
-          <div className="flex flex-col gap-1">
-            <label htmlFor="vin" className="text-xs text-stone-500">
+          <div className="relative flex flex-col gap-1">
+            <label htmlFor="vehicle" className="text-xs text-stone-500">
               Vehicle
             </label>
-            <select
-              id="vin"
-              className={INPUT}
-              value={vin}
-              disabled={vehicles.length === 0}
-              onChange={(event) => setVin(event.target.value)}
-            >
-              {vehicles.map((option) => (
-                <option key={option.vin} value={option.vin}>
-                  {option.vin} — {option.make} {option.model} · {option.customerName}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-col gap-1">
-            <label htmlFor="search" className="text-xs text-stone-500">
-              Find a vehicle
-            </label>
             <input
-              id="search"
-              className={INPUT}
-              placeholder="VIN, make, model or owner"
-              value={search}
-              onChange={(event) => onFilterChange(() => setSearch(event.target.value))}
+              id="vehicle"
+              role="combobox"
+              aria-expanded={searching && vehicleText.trim() !== ''}
+              aria-controls="vehicle-options"
+              aria-autocomplete="list"
+              autoComplete="off"
+              className={`${INPUT} w-72`}
+              placeholder="Type a make, model or owner"
+              value={vehicleText}
+              onChange={(event) => {
+                // Editing the text un-picks the vehicle: what is shown must be
+                // what will be booked.
+                setVehicleText(event.target.value);
+                setVehicleId('');
+                setSearching(true);
+              }}
+              onFocus={() => {
+                if (!vehicleId && vehicleText.trim()) setSearching(true);
+              }}
+              onBlur={() => setSearching(false)}
+              onKeyDown={(event) => {
+                if (!searching || vehicles.length === 0) return;
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  setActive((index) => (index + 1) % vehicles.length);
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  setActive((index) => (index - 1 + vehicles.length) % vehicles.length);
+                } else if (event.key === 'Enter') {
+                  event.preventDefault();
+                  pickVehicle(vehicles[active]);
+                } else if (event.key === 'Escape') {
+                  setSearching(false);
+                }
+              }}
             />
+            {searching && vehicleText.trim() !== '' && (
+              <ul
+                id="vehicle-options"
+                role="listbox"
+                className="absolute top-full z-10 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-stone-200 bg-white py-1 text-sm shadow-md"
+              >
+                {lookingUp && vehicles.length === 0 ? (
+                  <li className="flex items-center gap-2 px-2.5 py-1.5 text-stone-500">
+                    <Spinner /> Searching…
+                  </li>
+                ) : vehicles.length === 0 ? (
+                  <li className="px-2.5 py-1.5 text-stone-500">No vehicle matches</li>
+                ) : (
+                  vehicles.map((option, index) => (
+                    <li
+                      key={option.id}
+                      role="option"
+                      aria-selected={index === active}
+                      className={`cursor-pointer px-2.5 py-1.5 ${index === active ? 'bg-blue-50' : ''}`}
+                      // mousedown, not click: blur would close the list first.
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        pickVehicle(option);
+                      }}
+                      onMouseEnter={() => setActive(index)}
+                    >
+                      <div>
+                        {option.make} {option.model}
+                        {option.modelYear ? ` (${option.modelYear})` : ''}
+                      </div>
+                      <div className="text-xs text-stone-500">{option.customerName}</div>
+                    </li>
+                  ))
+                )}
+              </ul>
+            )}
           </div>
           <button
             className={`${PRIMARY} inline-flex items-center gap-2`}
@@ -459,7 +540,8 @@ export default function Page() {
                       <td className={`${TD} text-right`}>
                         <button
                           className={GHOST}
-                          disabled={busy || full}
+                          disabled={busy || full || !vehicleId}
+                          title={!vehicleId && !full ? 'Pick a vehicle first' : undefined}
                           onClick={() => void book(slot.startsAt)}
                         >
                           {full ? 'Full' : 'Book'}
@@ -522,7 +604,9 @@ export default function Page() {
                   }
                 >
                   <td className={TD}>{time(appointment.serviceStartsAt)}</td>
-                  <td className={TD}>{appointment.vehicle.vin}</td>
+                  <td className={TD}>
+                    {appointment.vehicle.make} {appointment.vehicle.model}
+                  </td>
                   <td className={TD}>{appointment.serviceType.name}</td>
                   <td className={TD}>{appointment.technician.fullName}</td>
                   <td className={TD}>{appointment.serviceBay.name}</td>
@@ -583,7 +667,7 @@ export default function Page() {
                   <button
                     key={slot.startsAt}
                     className={GHOST}
-                    disabled={busy}
+                    disabled={busy || !vehicleId}
                     onClick={() => {
                       dismiss(toast.id);
                       void book(slot.startsAt);

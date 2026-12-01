@@ -31,7 +31,7 @@ export type Reference = {
 };
 
 export type Vehicle = {
-  vin: string;
+  id: string;
   make: string;
   model: string;
   modelYear: number | null;
@@ -45,7 +45,7 @@ export type Appointment = {
   serviceEndsAt: string;
   resourcesHeldUntil: string;
   serviceType: { code: string; name: string };
-  vehicle: { vin: string; make: string; model: string };
+  vehicle: { id: string; make: string; model: string };
   technician: { fullName: string };
   serviceBay: { name: string };
 };

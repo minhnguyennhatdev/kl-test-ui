@@ -61,12 +61,13 @@ it produced, so a line in the UI can be traced to a line in the API's logs.
   types and the vehicles all come from `GET /reference` — one read, scoped by the
   same `x-dealership-id` header everything else uses — so this page cannot drift
   from what the database actually holds.
-- **Vehicles are searched, not enumerated.** The search box queries the API by
-  VIN, make, model or owner. It narrows the cars and leaves the service list
-  alone, because narrowing the car should not narrow what can be done to it.
+- **Vehicles are searched, not enumerated.** One Vehicle field does both jobs:
+  typing queries the API by make, model or owner, and picking a match chooses
+  the car. Nothing is fetched until something is typed, and the booking sends
+  the vehicle's id.
 - **Both lists are paged by the server**, with `limit` and `offset`, and the
   counts under them come from the API's `page.total` rather than the length of
   what arrived.
-- **The filters are the URL.** Dealership, date, service, vehicle, search term
+- **The filters are the URL.** Dealership, date, service
   and both page numbers live in the query string, so a slot can be sent to a
   colleague as a link instead of described over the phone.
