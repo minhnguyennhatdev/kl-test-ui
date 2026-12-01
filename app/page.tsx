@@ -179,10 +179,11 @@ export default function Page() {
     })();
   }, [dealership]);
 
-  // Vehicles matching what is typed, debounced, and nothing until something is.
+  // Vehicles for the open list: a first page as soon as the field is focused,
+  // then whatever matches what is typed, debounced. Nothing while it is closed.
   useEffect(() => {
     const term = vehicleText.trim();
-    if (!dealership || !searching || !term) {
+    if (!dealership || !searching) {
       setVehicles([]);
       setLookingUp(false);
       return;
@@ -192,17 +193,16 @@ export default function Page() {
     setLookingUp(true);
     const timer = setTimeout(() => {
       void (async () => {
-        const reply = await call<Reference>(
-          `/reference?${new URLSearchParams({ search: term, limit: '10' })}`,
-          dealership,
-        );
+        const query = new URLSearchParams({ limit: '10' });
+        if (term) query.set('search', term);
+        const reply = await call<Reference>(`/reference?${query}`, dealership);
         if (stale) return;
         setLookingUp(false);
         if (reply.status !== 200) return;
         setVehicles(reply.body.vehicles);
         setActive(0);
       })();
-    }, 250);
+    }, term ? 250 : 0);
 
     return () => {
       stale = true;
@@ -422,7 +422,7 @@ export default function Page() {
             <input
               id="vehicle"
               role="combobox"
-              aria-expanded={searching && vehicleText.trim() !== ''}
+              aria-expanded={searching}
               aria-controls="vehicle-options"
               aria-autocomplete="list"
               autoComplete="off"
@@ -437,7 +437,7 @@ export default function Page() {
                 setSearching(true);
               }}
               onFocus={() => {
-                if (!vehicleId && vehicleText.trim()) setSearching(true);
+                if (!vehicleId) setSearching(true);
               }}
               onBlur={() => setSearching(false)}
               onKeyDown={(event) => {
@@ -456,7 +456,7 @@ export default function Page() {
                 }
               }}
             />
-            {searching && vehicleText.trim() !== '' && (
+            {searching && (
               <ul
                 id="vehicle-options"
                 role="listbox"
@@ -467,7 +467,9 @@ export default function Page() {
                     <Spinner /> Searching…
                   </li>
                 ) : vehicles.length === 0 ? (
-                  <li className="px-2.5 py-1.5 text-stone-500">No vehicle matches</li>
+                  <li className="px-2.5 py-1.5 text-stone-500">
+                    {vehicleText.trim() ? 'No vehicle matches' : 'No vehicles at this dealership'}
+                  </li>
                 ) : (
                   vehicles.map((option, index) => (
                     <li
